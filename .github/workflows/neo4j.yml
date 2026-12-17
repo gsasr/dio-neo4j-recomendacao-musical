@@ -1,0 +1,47 @@
+name: Validar recomendação Neo4j
+on:
+  push:
+  workflow_dispatch:
+jobs:
+  validar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      NEO4J_PASSWORD: fixture-musica-ci
+    steps:
+      - uses: actions/checkout@v4
+      - name: Carregar e validar no Neo4j Community
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run -d --name neo4j-musica -e NEO4J_AUTH="neo4j/$NEO4J_PASSWORD" neo4j:5.26-community
+          cypher() { docker exec -i neo4j-musica cypher-shell -u neo4j -p "$NEO4J_PASSWORD" --format plain "$@"; }
+          ready=false
+          for attempt in {1..30}; do
+            if cypher 'RETURN 1' >/dev/null 2>&1; then ready=true; break; fi
+            sleep 3
+          done
+          if [[ "$ready" != true ]]; then docker logs neo4j-musica; exit 1; fi
+          cypher < carga.cypher
+          cypher < carga.cypher
+          mkdir -p evidencias
+          cypher 'MATCH (n) RETURN count(n) AS nos' > evidencias/nos.txt
+          cypher 'MATCH ()-[r]->() RETURN count(r) AS relacoes' > evidencias/relacoes.txt
+          cypher < recomendacao.cypher > evidencias/recomendacoes.txt
+          sed "s/WITH 'lia'/WITH 'sol'/" recomendacao.cypher | cypher > evidencias/perfil-sem-historico.txt
+          python - <<'PY'
+          import csv
+          from pathlib import Path
+          saida = Path('evidencias')
+          assert (saida / 'nos.txt').read_text().splitlines()[-1].strip() == '21'
+          assert (saida / 'relacoes.txt').read_text().splitlines()[-1].strip() == '26'
+          linhas = list(csv.reader((saida / 'recomendacoes.txt').read_text().splitlines()))
+          ids = [linha[0].strip() for linha in linhas[1:] if linha and linha[0].strip() in {'f3','f4','f5'}]
+          assert ids == ['f3','f5','f4'], linhas
+          vazio = (saida / 'perfil-sem-historico.txt').read_text()
+          assert not any(faixa in vazio for faixa in ['Maré Clara','Pátio Azul','Atlas de Vidro']), vazio
+          PY
+      - uses: actions/upload-artifact@v4
+        with:
+          name: comprovacao-neo4j
+          path: evidencias/
